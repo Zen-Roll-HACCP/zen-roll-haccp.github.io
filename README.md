@@ -2,13 +2,23 @@
 
 Deux rubriques permettent de photographier les étiquettes des produits et de relever les températures. L’interface fonctionne sur téléphone et ordinateur, sans compilation. Le site peut s’ajouter à l’écran d’accueil depuis le menu de partage ou d’installation du navigateur.
 
-**La démo démarre sans équipement.** Les neuf photos d’exemple et les essais restent dans le navigateur. Passer au compte Google ouvre un registre distinct. Pour utiliser le registre du restaurant, attendez que le menu du compte affiche le compte Google choisi.
+**La connexion Google est obligatoire.** Un registre neuf démarre sans produits ni équipements. Les anciens essais réalisés hors du registre Google restent séparés sur l’appareil et ne sont jamais transférés dans Drive.
 
-## Publier l’interface sur GitHub Pages
+## Mettre à jour un site existant
 
-L’adresse prévue est [https://zenandrollhaccp.github.io/](https://zenandrollhaccp.github.io/). Elle suppose que le compte ou l’organisation GitHub du restaurant porte le nom `zenandrollHACCP`, avec un dépôt nommé `zenandrollhaccp.github.io` en minuscules. Avec un autre compte, l’adresse du site change. Utilisez alors le véritable domaine dans Google Cloud et adaptez le lien canonique de `index.html`.
+Cette mise à jour est cumulative. Vous pouvez l’installer directement sur le site qui proposait encore des exemples, même si vous n’avez pas installé les corrections et la corbeille.
 
-1. Préparez le client Google ci-dessous. Laisser son identifiant vide permet d’essayer la démo avant de le configurer.
+1. Depuis le site actuel, terminez les synchronisations en attente sur chaque appareil. Conservez une copie de sauvegarde du classeur et des photos, puis fermez les anciens onglets du site.
+2. Sur GitHub, gardez le même dépôt et le même chemin. Décompressez l’archive de mise à jour et déposez ses fichiers au niveau de `index.html` en remplaçant les anciennes versions. Copiez aussi le nouveau fichier `session.js`. L’archive de mise à jour laisse `config.js` et `media/` intacts. Les neuf anciennes images d’exemple ne sont plus chargées ni mises en cache et peuvent rester dans ce répertoire. Si vous utilisez l’archive complète, conservez votre `config.js` déjà configuré.
+3. Quand GitHub Pages a publié les changements, rouvrez le site à la même adresse et reconnectez **le même compte Google** avec **le même identifiant client**. Les corrections utilisent l’autorisation Drive existante. Si l’identifiant était enregistré uniquement dans le navigateur, utilisez le même navigateur et conservez ses données.
+4. Le site vérifie le classeur puis ajoute l’onglet **Modifications** et les colonnes I et J des onglets **Produits** et **Températures**. Une ancienne ligne sans statut reste active. Les lignes précédentes et les images d’origine sont conservées. Si le site propose de recréer un registre déjà existant, arrêtez-vous et vérifiez le compte et l’identifiant client.
+5. Pour vérifier la reprise de session, ouvrez **Températures** puis actualisez la page dans le même onglet. Le registre doit se rouvrir sans autre fenêtre Google si l’autorisation est encore valide. Sur le compte de test, corrigez un lot et un relevé fictifs. Supprimez-les, rechargez le site et restaurez-les. Après synchronisation, contrôlez les valeurs dans le classeur et sur un autre appareil.
+
+## Première installation sur GitHub Pages
+
+Pour le dépôt actuel, l’adresse est [Zen & Roll HACCP sur GitHub Pages](https://zen-roll-haccp.github.io/zenandrollhaccp.github.io/). L’origine à déclarer dans Google Cloud est `https://zen-roll-haccp.github.io`. Elle reste identique si le site est publié à la racine du même domaine. Les données locales du navigateur sont liées au chemin complet du site.
+
+1. Préparez le client Google ci-dessous. Si son identifiant est vide, le premier écran propose **Configurer Google**.
 2. Décompressez l’archive. Placez tout son contenu à la racine du dépôt, y compris `index.html`, `config.js`, les autres scripts, `media/`, le manifeste, la feuille de style et `.nojekyll`. Si vous travaillez depuis le projet source, ces fichiers se trouvent dans `dist/`.
 3. Dans **Settings → Pages**, choisissez **Deploy from a branch**, la branche `main` et le dossier `/ (root)`. Enregistrez et activez **Enforce HTTPS**. Vérifiez l’adresse indiquée par GitHub.
 4. Sur téléphone, ouvrez le site dans Safari ou Chrome. Les modules JavaScript ont besoin d’un serveur. Pour un essai local, exécutez `python3 -m http.server 8080` dans le dossier contenant `index.html` et ouvrez [localhost](http://localhost:8080/).
@@ -18,14 +28,14 @@ Les fichiers publiés sont accessibles au public. Gardez les photos réelles, le
 ## Configurer Google une seule fois
 
 1. Dans la [console Google Cloud](https://console.cloud.google.com/), créez ou sélectionnez un projet contrôlé par le restaurant. Activez les deux API [Google Drive](https://console.cloud.google.com/apis/library/drive.googleapis.com) et [Google Sheets](https://console.cloud.google.com/apis/library/sheets.googleapis.com).
-2. Dans **Google Auth Platform**, renseignez le nom **Zen & Roll HACCP**, le contact et l’audience. En mode test externe, ajoutez le compte du gérant aux utilisateurs de test. Vérifiez l’accès aux données avec la seule autorisation `https://www.googleapis.com/auth/drive.file`. Elle couvre les fichiers utilisés avec l’application, y compris le classeur.
-3. Dans [Clients](https://console.cloud.google.com/auth/clients), créez un client OAuth de type **Application Web**. Ajoutez `https://zenandrollhaccp.github.io` aux **origines JavaScript autorisées**, sans barre oblique finale ni chemin. Pour les essais locaux, ajoutez séparément `http://localhost:8080`. L’autorisation s’ouvre dans une fenêtre Google.
+2. Dans **Google Auth Platform**, choisissez l’audience. En mode **Externe** avec le statut **Test**, ajoutez le compte du gérant aux testeurs. L’autorisation Drive expire au bout de sept jours et peut être renouvelée. Pour un nouveau projet utilisé par un seul compte, le mode **Personnel** réserve l’accès au compte qui crée l’application, sans expiration de test à sept jours. Google ne permet pas de convertir une application externe existante en application personnelle. Vérifiez l’accès aux données avec la seule autorisation `https://www.googleapis.com/auth/drive.file`. Elle couvre les fichiers utilisés avec l’application, y compris le classeur.
+3. Dans [Clients](https://console.cloud.google.com/auth/clients), créez un client OAuth de type **Application Web**. Ajoutez `https://zen-roll-haccp.github.io` aux **origines JavaScript autorisées**, sans barre oblique finale ni chemin. Pour les essais locaux, ajoutez séparément `http://localhost:8080`. L’autorisation s’ouvre dans une fenêtre Google.
 4. Copiez l’**identifiant client public** se terminant par `.apps.googleusercontent.com` entre les apostrophes de `googleClientId` dans `config.js`. Ne publiez jamais de secret client, mot de passe, clé privée ou jeton. L’identifiant public suffit. Publiez le fichier mis à jour.
-5. Pour essayer la connexion dans un seul navigateur sans modifier le fichier, ouvrez **Mode démo → Connecter Google Drive** et entrez le même identifiant public. Ajoutez alors aussi l’origine exacte indiquée à l’écran dans Google Cloud.
+5. Pour configurer un navigateur sans changer le fichier, laissez `googleClientId` vide. Touchez **Configurer Google**, saisissez le même identifiant public et validez. L’origine affichée doit être déclarée dans Google Cloud. **Configuration Google** permet ensuite de corriger cet identifiant depuis l’écran de connexion.
 
 ## Première connexion du gérant
 
-Choisissez **Connexion Google**, puis **Continuer avec Google**. Sélectionnez le compte du restaurant et autorisez l’accès. S’il n’y a aucun registre associé à ce compte et à ce projet Google, vérifiez l’identité affichée et touchez **Créer mon registre**. Faites cette première création depuis un seul appareil. Aucun lien Drive à recopier.
+Sur le téléphone du restaurant, vous pouvez cocher **Mémoriser ce compte sur cet appareil**. Choisissez **Continuer avec Google**. Sélectionnez le compte du restaurant et autorisez l’accès. S’il n’y a aucun registre associé à ce compte et à ce projet Google, vérifiez l’identité affichée et touchez **Créer mon registre**. Faites cette première création depuis un seul appareil. Aucun lien Drive à recopier.
 
 Le site crée le dossier privé **Zen & Roll HACCP** dans Mon Drive. Il contient le sous-dossier **Étiquettes produits** et un seul classeur **Zen & Roll HACCP – Registre**.
 
@@ -34,8 +44,22 @@ Le site crée le dossier privé **Zen & Roll HACCP** dans Mon Drive. Il contient
 | Produits | Heure, nom du produit, lot, identifiant et lien privé de la photo |
 | Températures | Heure, nom lors du relevé, valeur numérique en °C, observation et identifiant de l’équipement |
 | Équipements | Heure, nom, identifiant stable de l’appareil et état actif ou archivé. Le dernier changement détermine l’état actuel. |
+| Modifications | Date de l’opération, type de changement, fiche concernée, motif éventuel, valeurs avant et après, identifiants des photos ou des équipements |
 
 Chaque ligne a un identifiant unique, un horodatage UTC et la date et l’heure de Paris. Les photos sont réencodées en JPEG, à 2 048 pixels au maximum sur le côté long. Vérifiez la lisibilité des petites mentions après enregistrement.
+
+## Retrouver sa session
+
+| Situation | Comportement |
+| --- | --- |
+| Actualisation du même onglet | Le site vérifie le compte et les identifiants du registre auprès de Google puis rouvre Produits ou Températures, tant que l’autorisation est valide. Cette reprise fonctionne aussi avec la case décochée. |
+| Autorisation arrivée à échéance ou refusée par Google | Utilisez **Continuer avec Google** ou **Se reconnecter**. Le compte déjà utilisé est proposé si son adresse est disponible. Google peut demander une confirmation. |
+| Nouvel onglet ou réouverture après fermeture | Si vous avez coché la case, le navigateur peut proposer le dernier compte pendant 30 jours à compter de la dernière connexion manuelle. L’accès à Drive nécessite une autorisation valide. |
+| Changement de compte | Sur l’écran de connexion, choisissez **Utiliser un autre compte**. Une fois connecté, passez par **Compte et données → Se déconnecter**. Les envois en attente restent associés au compte initial. |
+
+Le site utilise la durée fournie par Google et garde une marge de 30 secondes. Un rafraîchissement ne repousse pas l’échéance. L’autorisation temporaire est chiffrée dans le stockage de session de l’onglet. La clé non exportable reste dans IndexedDB. Le site conserve séparément une préférence de compte chiffrée, uniquement dans l’onglet par défaut et pendant 30 jours sur l’appareil si la case est cochée. Aucun jeton de renouvellement ni mot de passe n’est enregistré.
+
+Le stockage dépend du navigateur et peut être effacé ou bloqué, notamment en navigation privée. Le chiffrement local ne protège pas contre un script malveillant hébergé sur le même domaine. Réservez ce domaine au registre, contrôlez les accès au dépôt et déconnectez-vous sur un appareil partagé. **Se déconnecter** oublie le compte pour le site dans ce navigateur. La session Google du téléphone reste indépendante.
 
 ## Retrouver les données et gérer les accès
 
@@ -51,19 +75,31 @@ Chaque ligne a un identifiant unique, un horodatage UTC et la date et l’heure 
 2. Choisissez **Relever**. Saisissez les températures mesurées avec une virgule ou un point et une décimale au maximum. Les cases vides sont ignorées. L’observation facultative concerne tous les relevés de cette saisie. L’historique se filtre par date et par équipement, y compris après archivage.
 3. Dans **Produits → Ajouter une photo**, photographiez une étiquette ou choisissez une image existante. Le produit et le lot sont facultatifs. Les renseigner permet ensuite une recherche par texte. Touchez une fiche puis sa photo pour agrandir les petits caractères.
 
+## Corriger ou supprimer une saisie
+
+- Dans **Produits**, touchez la fiche puis **Modifier**. Corrigez le nom ou le lot. Pour changer l’image, choisissez **Remplacer**. L’image précédente reste dans Drive après synchronisation.
+- Dans **Températures**, touchez une ligne dans **Historique des relevés**, puis **Modifier**. Vous pouvez changer la valeur, l’observation et l’appareil concerné. Le suivi de chaque appareil utilise son dernier relevé actif.
+- Renseignez si utile le motif de la correction et choisissez **Enregistrer les modifications**. La date et l’heure de saisie d’origine restent inchangées. Sur la fiche, **Historique des modifications** indique ce qui a changé et quand.
+- Pour écarter une erreur ou un doublon, ouvrez la fiche, touchez **Supprimer** et confirmez. **Corbeille** apparaît dans la rubrique concernée dès qu’elle contient au moins une fiche supprimée. Ouvrez la fiche puis touchez **Restaurer** pour la réintégrer.
+
+La corbeille appartient au site. Dans le classeur, la colonne I indique **Corbeille** pour les lignes exclues du suivi. La colonne J identifie leur dernière modification. Le site ne vide jamais cette corbeille et conserve les photos supprimées ou remplacées dans le dossier Drive. Elles continuent donc à occuper de l’espace.
+
+Faites les corrections depuis le site pour garder leur historique. Le propriétaire du classeur peut modifier le fichier directement, y compris le journal. Préservez les colonnes et les noms d’onglets. Évitez les tris manuels pendant une synchronisation et la modification simultanée d’une même fiche sur deux appareils. En cas de corrections concurrentes du même champ, la dernière écriture reçue peut l’emporter.
+
 ## Synchronisation et sauvegarde
 
 Chaque saisie est d’abord écrite dans IndexedDB sur l’appareil. Les envois sont séparés par compte. Une photo est envoyée avant sa ligne dans Sheets. Chaque nouvelle tentative reprend le même identifiant et vérifie les lignes déjà reçues. L’envoi local est retiré après confirmation. Le cache de l’interface exclut les échanges avec Google.
 
-**À synchroniser** signifie que les données ne sont pas encore confirmées dans Google. En cas de coupure pendant une session ouverte, gardez les données du navigateur. La synchronisation reprend au retour du réseau avec l’application ouverte ou avec **Synchroniser maintenant**. Après fermeture, rechargement ou expiration du jeton, reconnectez le même compte en ligne sur ce même appareil. Le jeton reste en mémoire pendant la session. N’effacez pas le stockage du navigateur tant que des envois sont en attente.
+**À synchroniser** signifie que les données ne sont pas encore confirmées dans Google. En cas de coupure pendant une session ouverte, gardez les données du navigateur. La synchronisation reprend au retour du réseau avec l’application ouverte ou avec **Synchroniser maintenant**. Si le site demande une nouvelle connexion, sélectionnez le même compte en ligne sur ce même appareil. Lors d’une reprise interrompue, choisissez **Reprendre la session** une fois le réseau revenu. N’effacez pas le stockage du navigateur tant que des envois sont en attente.
 
 **Avant le premier service**, faites un essai avec un appareil, une température et une étiquette fictive. Vérifiez le classeur et l’image depuis un deuxième appareil connecté au même compte. Faites aussi un essai de reprise après coupure. Téléchargez régulièrement une copie indépendante du dossier photo et du classeur et vérifiez qu’elle est lisible.
 
-Le parcours de saisie local a été testé dans un navigateur. Les tests de synchronisation ont utilisé des réponses Google simulées. La connexion réelle au compte du restaurant reste à valider avant utilisation en cuisine.
+La reprise après actualisation, la déconnexion et les actions sur les fiches ont été testées dans un navigateur. Les tests d’autorisation et de synchronisation ont utilisé des réponses Google simulées. La connexion réelle au compte du restaurant reste à valider avant utilisation en cuisine.
 
 ## Documentation officielle
 
 - [Publication d’un site GitHub Pages](https://docs.github.com/fr/pages/getting-started-with-github-pages/creating-a-github-pages-site)
+- [Audience et mode de publication Google](https://support.google.com/cloud/answer/15549945)
 - [Origines JavaScript du client Google](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid?hl=fr)
 - [Autorisation et renouvellement de l’accès](https://developers.google.com/identity/oauth2/web/guides/use-token-model?hl=fr)
 - [Accès limité aux fichiers de l’application](https://developers.google.com/workspace/drive/api/guides/api-specific-auth?hl=fr)

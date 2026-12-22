@@ -43,87 +43,99 @@ export function entry(kind, name, extra = {}) {
 // Les anciens relevés n’avaient qu’un nom. Leur identifiant de repli est le
 // même sur tous les appareils, y compris après un changement de libellé.
 export const unitId = row => row.equipmentId || 'v1-' + normalize(row.name);
+
+// Chaque correction a son propre identifiant. La date de mesure et l'identifiant
+// de la fiche restent inchangés. Le journal décrit uniquement les champs métier.
+export const actions = {edit: 'Modification', delete: 'Suppression', restore: 'Restauration'};
+export function snapshot(row) {
+  if (row.kind === 'photo') return {name: row.name, lot: row.lot || '', fileId: row.fileId || ''};
+  return {name: row.name, value: row.value, note: row.note || '', equipmentId: unitId(row)};
+}
+
+export function revision(row, action, fields = {}, reason = '', replacement = false) {
+  const before = snapshot(row);
+  const patch = {};
+  if (action === 'edit') {
+    for (const [k,v] of Object.entries(fields)) {
+      if (Object.hasOwn(before,k) && k !== 'fileId' && v !== before[k]) patch[k] = v;
+    }
+    if (patch.equipmentId) patch.name = fields.name;
+    if (!replacement && !Object.keys(patch).length) return null;
+  }
+  const last = row.history?.[0]?.at;
+  const at = new Date(Math.max(Date.now(), last ? Date.parse(last) + 1 : 0)).toISOString();
+  return entry('revision', actions[action], {
+    at, action, targetId: row.id, targetKind: row.kind, reason: reason.trim(),
+    before, patch, replacement
+  });
+}
+
+export function applyRevision(row, change) {
+  if (!row || row.id !== change.targetId || row.kind !== change.targetKind) {
+    throw new Error('La fiche à corriger est introuvable. Vérifiez le registre.');
+  }
+  const next = {...row, ...change.patch, revisionId: change.id};
+  if (change.action !== 'edit') next.deleted = change.action === 'delete';
+  if (change.replacement) {
+    next.fileId = change.fileId || '';
+    next.localImage = change.id;
+  }
+  if (change.pending) next.pending = true;
+  return next;
+}
+
+// Dans Sheets les données corrigées et le journal ont été écrits ensemble.
+// En local, rejouer seulement les corrections qui n'ont pas encore été appliquées.
+export function currentRows(rows) {
+  const entries = new Map(), changes = [];
+  for (const row of rows) {
+    if (row.kind === 'revision') changes.push(row);
+    else entries.set(row.id, row.kind === 'photo' && row.pending ? {...row, localImage: row.id} : row);
+  }
+  changes.sort((a,b) => Number(!!b.committed) - Number(!!a.committed) ||
+    (a.committed ? 0 : a.at.localeCompare(b.at) || a.id.localeCompare(b.id)));
+  for (const change of changes) {
+    const row = entries.get(change.targetId);
+    if (!row || row.kind !== change.targetKind) continue;
+    const next = change.committed ? {...row} : applyRevision(row, change);
+    next.history = [change, ...(row.history || [])];
+    entries.set(row.id, next);
+  }
+  return [...entries.values()];
+}
+
 export function equipmentList(rows) {
-  const changes = new Map(), latest = new Map();
+  const changes = new Map(), latest = new Map(), known = new Map();
   for (const row of rows) {
     if (row.kind !== 'equipment' && row.kind !== 'temp') continue;
     const id = unitId(row);
+    known.set(id, row);
+    if (row.deleted) continue;
     const map = row.kind === 'equipment' ? changes : latest;
     const prior = map.get(id);
     if (!prior || row.at > prior.at || (row.at === prior.at && row.id > prior.id)) map.set(id, row);
   }
-  const ids = new Set([...changes.keys(), ...latest.keys()]);
+  const ids = new Set(known.keys());
   return [...ids].map(equipmentId => {
     const state = changes.get(equipmentId), reading = latest.get(equipmentId);
     return {
-      equipmentId, name: (state || reading).name, active: state?.active ?? true,
+      equipmentId, name: (state || reading || known.get(equipmentId)).name, active: state?.active ?? true,
       reading, updated: state?.at, pending: state?.pending || reading?.pending
     };
   }).sort((a,b) => Number(b.active) - Number(a.active) ||
     a.name.localeCompare(b.name, 'fr', {numeric: true}) || a.equipmentId.localeCompare(b.equipmentId));
 }
 
-// Les exemples sont figés à leur première ouverture et n’entrent jamais dans la file Google.
-function examples() {
-  const products = [
-    ['Saumon frais', 'SA258'], ['Thon rouge', 'TR147'], ['Avocats', 'AV721'],
-    ['Crevettes cuites', 'CR216'], ['Riz à sushi', 'RZ142'], ['Feuilles de nori', 'NO616'],
-    ['Edamame', 'ED847'], ['Noix de Saint-Jacques', 'SJ713'], ['Gingembre mariné', 'GN231']
-  ];
-  const [hours, minutes] = time(Date.now()).split(':').map(Number);
-  const nowMinutes = hours * 60 + minutes;
-  const sampleTime = (offset, minuteOfDay) => {
-    const clock = offset ? minuteOfDay : Math.min(Math.max(0, nowMinutes - 1), minuteOfDay);
-    const noon = new Date(daysAgo(offset) + 'T12:00:00Z');
-    const parisMinutes = Number(time(noon).slice(0, 2)) * 60;
-    const instant = new Date(noon.getTime() + (clock - parisMinutes) * 60000);
-    // Conserve la bonne heure locale en cas de changement d’heure.
-    const delta = Number(time(instant).slice(0, 2)) * 60 + instant.getUTCMinutes() - clock;
-    if (Math.abs(delta) === 60) instant.setTime(instant.getTime() - delta * 60000);
-    return instant.toISOString();
-  };
-  return products.map(([name, lot], i) => {
-    const target = [11*60+32, 10*60+45, 9*60+12, 8*60+34][i%4];
-    const minute = i < 4 ? Math.max(0, Math.min(target, nowMinutes - 6 - i*21)) : target;
-    return entry('photo', name, {
-      lot, at: sampleTime(Math.floor(i/4), minute), sample: i
-    });
-  });
-}
-
-// Masquer uniquement le jeu complet de 12 exemples de la démo v1. Aucune
-// suppression en base. Les relevés personnels et les files Drive restent intacts.
-export function withoutOldSamples(rows) {
-  const samples = [0,4,8].map(i => rows.find(r => r.kind === 'photo' && r.sample === i));
-  if (samples.some(r => !r)) return rows;
-  const legacy = rows.filter(r => r.kind === 'temp' && !r.equipmentId && r.note === '' && r.at.endsWith(':00.000Z'));
-  if (legacy.length < 12) return rows;
-  const hidden = new Set();
-  for (const [j, values] of [[1.8,1.6,1.9,1.7], [2.6,2.8,2.5,2.6], [3.1,2.9,3.2,2.8]].entries()) {
-    let name;
-    for (const i of [1,2,3,0]) {
-      const stamp = day(samples[Math.ceil(i/2)].at);
-      const clock = (i%2 ? '18:' : '08:') + String(12-2*j).padStart(2,'0');
-      const matches = legacy.filter(r => (!name || r.name === name) && r.value === values[i] &&
-        day(r.at) === stamp && (i === 0 ? time(r.at) <= clock : time(r.at) === clock));
-      if (matches.length !== 1) return rows;
-      name = matches[0].name;
-      hidden.add(matches[0].id);
-    }
-  }
-  return rows.filter(r => !hidden.has(r.id));
-}
-
-// Une base de démonstration et une file locale distincte par identité Drive.
+// Une file locale distincte par identité Drive.
 // Un enregistrement et sa photo sont toujours écrits ou retirés dans la même transaction.
 export async function openRecords(account) {
+  if (!account?.startsWith('drive-') || account.length <= 6) throw new Error('Compte Google requis.');
   const database = await new Promise((resolve, reject) => {
     const name = 'zen-roll-v1:' + new URL('.', import.meta.url).pathname + ':' + account;
     const request = indexedDB.open(name, 1);
     request.onupgradeneeded = () => {
-      const rows = request.result.createObjectStore('rows', {keyPath: 'id'});
+      request.result.createObjectStore('rows', {keyPath: 'id'});
       request.result.createObjectStore('pictures');
-      if (account === 'demo') examples().forEach(row => rows.add(row));
     };
     request.onerror = () => reject(request.error);
     request.onsuccess = () => resolve(request.result);
@@ -137,10 +149,7 @@ export async function openRecords(account) {
     });
   }
   return {
-    all: async () => {
-      const rows = await run('readonly', store => store.getAll());
-      return account === 'demo' ? withoutOldSamples(rows) : rows;
-    },
+    all: () => run('readonly', store => store.getAll()),
     photo: id => run('readonly', (_, files) => files.get(id)),
     add: (entries, picture) => run('readwrite', (rows, files) => {
       entries.forEach(row => rows.add(row));

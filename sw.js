@@ -2,13 +2,12 @@
 // Il exclut explicitement les échanges avec Google et les photos du restaurant.
 const scope = self.registration.scope;
 const prefix = 'zen-roll:' + scope + ':';
-const cacheName = prefix + '2.0.0';
+const cacheName = prefix + '4.0.0';
 const assets = [
   './', './index.html', './styles.css', './app.js', './records.js', './dialogs.js',
-  './config.js', './google.js', './icons.js', './manifest.webmanifest',
+  './config.js', './session.js', './google.js', './icons.js', './manifest.webmanifest',
   './media/zen.svg', './media/zen-roll.webp', './media/zen-192.png', './media/zen-512.png',
-  './media/DMSans_400Regular.ttf', './media/DMSans_700Bold.ttf',
-  ...Array.from({length: 9}, (_, i) => './media/label-' + i + '.webp')
+  './media/DMSans_400Regular.ttf', './media/DMSans_700Bold.ttf'
 ].map(path => new URL(path, scope).href);
 
 self.addEventListener('install', event => {

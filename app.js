@@ -1,14 +1,16 @@
 import { googleClientId } from './config.js';
-import { authorize, loadIdentity, validClientId, withAccountLock } from './google.js';
-import { openRecords, day, dayName, daysAgo, dateText, time, celsius, normalize, equipmentList, unitId } from './records.js';
+import { savedAccount, savedAccess, forgetAccount, lastSection, rememberSection, logoutKey } from './session.js';
+import { authorize, loadIdentity, validClientId, withAccountLock, GoogleRegister } from './google.js';
+import { openRecords, day, dayName, daysAgo, dateText, time, celsius, normalize, equipmentList, unitId, currentRows } from './records.js';
 import { icon } from './icons.js';
-import { $, escapeText as esc, addPhoto, showPhoto, addTemperatures, manageEquipment, showDialog, lockDialog } from './dialogs.js';
+import { $, escapeText as esc, addPhoto, showEntry, addTemperatures, manageEquipment, showDialog, lockDialog } from './dialogs.js';
 
 const clientKey = 'zen-roll:oauth:' + new URL('.', import.meta.url).pathname;
 const initialLimit = 24;
 let clientId = googleClientId.trim();
 let session;
 let section = 'photos';
+let inTrash = false;
 let view = 'grid';
 let dates = null;
 let limit = initialLimit;
@@ -31,6 +33,10 @@ function showStatus() {
   const {google, local, syncing, issue} = session;
   const count = local.length;
   const reconnect = google.expired;
+  if (reconnect && navigator.onLine && !session.loginPrepared) {
+    session.loginPrepared = true;
+    void loadIdentity().catch(() => {});
+  }
   const offline = !navigator.onLine;
   if (!count && !syncing && !issue && !reconnect && !offline) return;
   const pending = count ? count + (count > 1 ? ' fiches en attente.' : ' fiche en attente.') : '';
@@ -53,9 +59,9 @@ function showStatus() {
 function allRows() {
   const rows = new Map(session.remote.map(row => [row.id, row]));
   for (const local of session.local) {
-    if (!rows.has(local.id)) rows.set(local.id, {...local, pending: Boolean(session.google)});
+    if (!rows.has(local.id)) rows.set(local.id, {...local, pending: true});
   }
-  return [...rows.values()].sort((a,b) => b.at.localeCompare(a.at) || ((a.sample ?? 0) - (b.sample ?? 0)));
+  return currentRows(rows.values()).sort((a,b) => b.at.localeCompare(a.at));
 }
 
 const units = () => equipmentList(allRows());
@@ -70,19 +76,21 @@ function releaseImages() {
 }
 
 async function photoSource(row) {
-  if (row.sample !== undefined && !session.google) return './media/label-' + row.sample + '.webp';
   const ws = session;
-  if (!images.has(row.id)) {
+  // Une photo remplacée possède un nouveau fichier, mais conserve sa fiche.
+  const source = row.localImage;
+  const key = source ? 'local:' + source : row.id + ':' + row.fileId;
+  if (!images.has(key)) {
     if (images.size >= 32) images.delete(images.keys().next().value);
-    const loading = row.pending || !ws.google ? ws.db.photo(row.id) : ws.google.image(row.fileId, row.id);
-    images.set(row.id, loading);
+    const loading = source ? ws.db.photo(source) : ws.google.image(row.fileId, row.id);
+    images.set(key, loading);
   }
   try {
-    const file = await images.get(row.id);
+    const file = await images.get(key);
     if (!file) throw new Error('Photo introuvable.');
     return file;
   } catch (error) {
-    if (ws === session) images.delete(row.id);
+    if (ws === session) images.delete(key);
     if (ws.google?.expired && ws === session) showStatus();
     throw error;
   }
@@ -151,12 +159,13 @@ function photoCard(row) {
 }
 
 function reading(row) {
-  return `<div class="reading">
+  return `<button type="button" class="reading" data-open="${esc(row.id)}" aria-haspopup="dialog">
     <time>${icon('clock', 16)}${time(row.at)}</time>
     <strong>${esc(row.name)} ${waitLabel(row)}</strong>
     <span class="note">${esc(row.note)}</span>
     <b>${celsius(row.value)}</b>
-  </div>`;
+    <span class="row-control" aria-hidden="true">${icon(inTrash ? 'restore' : 'dots',20)}</span>
+  </button>`;
 }
 
 function renderLatest() {
@@ -193,7 +202,8 @@ function renderEntries() {
   const query = normalize($('query').value);
   const fridge = $('fridgeFilter').value;
   const rows = allRows().filter(row => {
-    if (row.kind !== (photos ? 'photo' : 'temp')) return false;
+    if (row.kind !== (photos ? 'photo' : 'temp') || Boolean(row.deleted) !== inTrash) return false;
+    if (inTrash) return true;
     if (dates && (day(row.at) < dates.start || day(row.at) > dates.end)) return false;
     if (photos) return normalize(row.name + ' ' + row.lot).includes(query);
     return !fridge || unitId(row) === fridge;
@@ -210,7 +220,7 @@ function renderEntries() {
     $('entries').innerHTML = session.syncing ? '<div class="empty" role="status">Ouverture du registre…</div>' : '';
     return;
   }
-  if (!photos && $('historyTitle').hidden) {
+  if (!photos && !inTrash && $('historyTitle').hidden) {
     $('entries').replaceChildren();
     return;
   }
@@ -244,15 +254,21 @@ function renderEntries() {
 
 function render() {
   if (!session) return;
-  const live = Boolean(session.google);
   const photos = section === 'photos';
-  const title = photos ? 'Traçabilité photo' : 'Températures';
+  const deletedCount = allRows().filter(row => row.deleted && row.kind === (photos ? 'photo' : 'temp')).length;
+  if (!deletedCount) inTrash = false;
+  const title = inTrash ? (photos ? 'Produits supprimés' : 'Relevés supprimés') : photos ? 'Traçabilité photo' : 'Températures';
+  $('trashTools').hidden = !deletedCount;
+  $('trashInfo').hidden = !inTrash;
+  $('toggleTrash').innerHTML = inTrash ? (photos ? 'Retour aux produits' : 'Retour aux relevés')
+    : icon('trash',17) + ' Corbeille (' + deletedCount + ')';
+  $('register').classList.toggle('in-trash',inTrash);
   $('modules').hidden = false;
   $('register').hidden = false;
   $('loggedOut').hidden = $('loading').hidden = true;
-  $('account').classList.toggle('connected', live);
-  $('accountName').textContent = live ? (session.google.user.displayName || 'Mon compte') : 'Mode démo';
-  $('avatar').innerHTML = icon(live ? 'cloud' : 'user');
+  $('account').classList.add('connected');
+  $('accountName').textContent = session.google.user.displayName || 'Mon compte';
+  $('avatar').innerHTML = icon('cloud');
   document.title = 'Zen & Roll HACCP · ' + title;
   $('pageTitle').textContent = title;
   $('add').innerHTML = photos
@@ -267,8 +283,11 @@ function render() {
   $('fridgeBox').hidden = $('latest').hidden = $('historyTitle').hidden = photos;
   $('equipmentHead').hidden = $('noEquipment').hidden = true;
   $('toolbar').hidden = false;
-  $('add').hidden = live && !session.loaded;
-  if (!photos) renderLatest();
+  $('add').hidden = !session.loaded;
+  if (!photos && !inTrash) renderLatest();
+  if (inTrash) {
+    $('add').hidden = $('toolbar').hidden = $('latest').hidden = $('historyTitle').hidden = true;
+  }
   showStatus();
   renderEntries();
 }
@@ -356,13 +375,20 @@ $('modules').onclick = event => {
   const target = event.target.closest('[data-section]')?.dataset.section;
   if (!target || target === section) return;
   section = target;
+  rememberSection(section);
+  inTrash = false;
   resetFilters();
+};
+$('toggleTrash').onclick = () => {
+  inTrash = !inTrash;
+  resetFilters();
+  $('pageTitle').scrollIntoView({block:'nearest'});
 };
 $('entries').onclick = event => {
   const open = event.target.closest('[data-open]');
   if (!open) return;
   const row = allRows().find(item => item.id === open.dataset.open);
-  if (row) showPhoto(row, photoSource);
+  if (row) showEntry(row, photoSource, save, row.kind === 'temp' ? units() : []);
 };
 $('more').onclick = () => { limit += initialLimit; renderEntries() };
 
@@ -394,7 +420,7 @@ async function sync(ws, inform = false) {
     }));
     if (session !== ws) return;
     ws.last = new Date();
-    if (inform && session === ws) toast('Registre synchronisé avec Google');
+    if (inform && session === ws && !ws.repeat) toast('Registre synchronisé avec Google');
   } catch (error) {
     ws.issue = error.message;
   } finally {
@@ -418,94 +444,178 @@ async function sync(ws, inform = false) {
 
 async function save(entries, picture) {
   const ws = session;
+  const change = entries[0].kind === 'revision' ? entries[0] : null;
+  if (change) {
+    const row = allRows().find(r => r.id === change.targetId);
+    if (!row || (row.revisionId || '') !== change.previousId) {
+      const error = new Error('La fiche a changé depuis son ouverture. Fermez cette fenêtre puis rouvrez la fiche.');
+      error.name = 'ChangedEntryError';
+      throw error;
+    }
+  }
   await ws.db.add(entries, picture);
   ws.local = await ws.db.all();
   if (ws !== session) return;
-  resetFilters();
-  if (ws.google) {
-    toast('Enregistré sur cet appareil · En attente de Google');
-    void sync(ws, true);
-  } else {
-    toast('Enregistré sur cet appareil · Mode démo');
-  }
+  if (change) render();
+  else resetFilters();
+  const result = change ? ({
+    edit: 'Modification enregistrée', delete: 'Déplacé dans la corbeille', restore: 'Restauration effectuée'
+  })[change.action] : 'Enregistré sur cet appareil';
+  toast(result + ' · En attente de Google');
+  void sync(ws, true);
 }
 
-function disconnect() {
+// Le seul écran public est la connexion. Le registre n'est rendu qu'après
+// contrôle du compte et des identifiants Drive par Google.
+let profile = null;
+let generation = 0;
+let retryResume = false;
+
+function clearWorkspace() {
   const previous = session;
   session = null;
-  previous?.google?.logout();
+  inTrash = false;
+  previous?.google.logout();
   previous?.db.close();
   releaseImages();
   images.clear();
   $('modal').close();
+  $('viewer').close();
+  $('toggleTrash').replaceChildren();
   $('entries').replaceChildren();
   $('latest').replaceChildren();
   $('query').value = '';
   $('fridgeFilter').replaceChildren();
-  $('status').hidden = $('modules').hidden = $('register').hidden = true;
-  $('account').classList.remove('connected');
-  $('avatar').innerHTML = icon('user');
-  $('accountName').textContent = 'Connexion';
+  $('status').hidden = $('register').hidden = $('topbar').hidden = true;
+  $('accountName').textContent = 'Mon compte';
+  $('toast').hidden = true;
+  document.body.classList.add('signed-out');
+}
+
+function disconnect(broadcast = true) {
+  generation++;
+  retryResume = false;
+  forgetAccount(broadcast);
+  profile = null;
+  clearWorkspace();
+  welcome();
+}
+
+function welcome(message = '') {
+  document.title = 'Zen & Roll HACCP · Connexion';
   $('loading').hidden = true;
   $('loggedOut').hidden = false;
-  document.title = 'Zen & Roll HACCP · Connexion';
+  const valid = validClientId(clientId);
+  const known = valid && profile?.email;
+  const configurable = !googleClientId.trim();
   $('loggedOut').innerHTML = `
-    <img src="./media/zen.svg" width="70" height="70" alt="">
-    <h1>Zen &amp; Roll HACCP</h1>
-    <p>Accédez à vos photos et à vos relevés de température avec le compte Google du restaurant.</p>
-    <button id="startGoogle" class="google-btn">${icon('cloud')} Connexion Google</button>
-    <button id="startDemo" class="link">Ouvrir la démo locale</button>`;
-  $('startGoogle').onclick = connectionDialog;
-  $('startDemo').onclick = () => enter().catch(storageFailure);
+    <div class="access-panel">
+      <img class="access-brand" src="./media/zen-roll.webp" alt="Zen &amp; Roll" width="246" height="82">
+      <h1>Registre HACCP</h1>
+      <p class="access-summary">Photos des étiquettes et relevés de température du restaurant.</p>
+      ${message ? '<p class="warning" role="alert">' + esc(message) + '</p>' : ''}
+      ${retryResume ? '<button id="resume" class="primary wide">' + icon('refresh') + ' Reprendre la session</button>' : ''}
+      ${known ? '<div class="known-user">' + icon('user',19) + '<strong>' + esc(profile.email) + '</strong></div>' : ''}
+      ${valid ? `
+        <button id="startGoogle" class="google-btn wide">${icon('cloud')} Continuer avec Google</button>
+        <label class="remember"><input id="remember" type="checkbox" ${profile?.remember ? 'checked' : ''}>
+          <span>Mémoriser ce compte sur cet appareil<small>Le compte sera proposé pendant 30 jours.</small></span>
+        </label>
+        ${known || retryResume ? '<button class="link switch" id="switchAccount">Utiliser un autre compte</button>' : ''}
+        ${configurable ? '<button class="link config-link" id="settingsLink">' + icon('adjust',16) + ' Configuration Google</button>' : ''}
+      ` : `
+        <button id="startGoogle" class="primary wide">${icon('adjust',20)} Configurer Google</button>
+        <p class="access-help">Pour la première connexion sur cet appareil, renseignez l’identifiant client du restaurant.</p>
+      `}
+    </div>`;
+  $('startGoogle').onclick = valid ? connectionDialog : setupDialog;
+  if ($('settingsLink')) $('settingsLink').onclick = setupDialog;
+  if ($('switchAccount')) $('switchAccount').onclick = () => disconnect(false);
+  if ($('resume')) $('resume').onclick = boot;
+  // Précharger le client permet au premier appui d’ouvrir directement la fenêtre Google.
+  if (valid && navigator.onLine) void loadIdentity().catch(() => {});
 }
 
-async function enter(google = null) {
-  const key = google ? 'drive-' + google.user.permissionId : 'demo';
+async function enter(google, resumed, remember, attempt) {
+  const key = 'drive-' + google.user.permissionId;
   const db = await openRecords(key);
-  const local = await db.all();
-  disconnect();
-  session = {db, google, local, loaded: !google, remote: [], key, syncing: false, repeat: false, issue: ''};
-  section = 'photos';
+  let local;
+  try { local = await db.all(); } catch (error) { db.close(); throw error; }
+  if (attempt !== generation) { db.close(); google.logout(); return; }
+  const returning = resumed || session?.key === key || profile?.userId === google.user.permissionId;
+  const nextSection = returning ? lastSection() : 'photos';
+  let saved = true;
+  if (!resumed) {
+    forgetAccount();
+    saved = await google.remember(clientId, remember);
+    if (attempt !== generation) { forgetAccount(); db.close(); google.logout(); return; }
+  }
+  profile = {userId:google.user.permissionId, email:google.user.emailAddress, remember};
+  retryResume = false;
+  clearWorkspace();
+  session = {db, google, local, loaded:false, remote:[], key, syncing:false, repeat:false, issue:''};
+  document.body.classList.remove('signed-out');
+  $('loggedOut').replaceChildren();
+  $('topbar').hidden = false;
+  section = nextSection;
+  rememberSection(section);
   resetFilters();
-  if (google) void sync(session);
+  if (!saved) toast('Connexion réussie. Ce navigateur ne permet pas de mémoriser la session.');
+  void sync(session);
 }
 
-function storageFailure() {
-  disconnect();
-  $('status').className = 'issue';
-  $('status').textContent = 'Impossible d’ouvrir le stockage local. Autorisez les données du site dans ce navigateur puis réessayez.';
-  $('status').hidden = false;
+async function boot() {
+  const attempt = ++generation;
+  retryResume = false;
+  $('loggedOut').hidden = true;
+  $('loading').hidden = false;
+  if (!clientId) {
+    try { clientId = localStorage.getItem(clientKey) || ''; } catch { /* configuration manuelle */ }
+  }
+  if (!validClientId(clientId)) return welcome();
+  profile = await savedAccount(clientId);
+  if (attempt !== generation) return;
+  let google;
+  try {
+    google = await GoogleRegister.resume(clientId);
+    if (attempt !== generation) { google?.logout(); return; }
+    if (!google) return welcome();
+    await enter(google, true, !!profile?.remember, attempt);
+  } catch (error) {
+    google?.logout();
+    if (attempt !== generation) return;
+    retryResume = Boolean(await savedAccess(clientId));
+    if (attempt !== generation) return;
+    welcome(navigator.onLine ? error.message : 'Hors ligne. Reconnectez-vous à Internet pour retrouver le registre.');
+  }
 }
 
 function accountDialog() {
-  if (!session) return connectionDialog();
+  if (!session) return;
   const {google, local, last} = session;
-  const description = google
-    ? 'Registre privé dans Google Drive. ' + (last ? 'Dernière synchronisation à ' + time(last) + '.' : 'Synchronisation à terminer.')
-    : 'Les photos, les équipements et les relevés de la démo restent dans ce navigateur. Ils sont séparés du registre Google.';
+  const description = last ? 'Dernière synchronisation à ' + time(last) + '.' : 'Synchronisation à terminer.';
   showDialog('Compte et données', `
     <div class="dialog-body">
       <div class="account-info">
-        <strong>${google ? esc(google.user.emailAddress || google.user.displayName) : 'Démonstration locale'}</strong>
+        <strong>${esc(google.user.emailAddress || google.user.displayName || 'Mon compte')}</strong>
         <p>${description}</p>
       </div>
-      ${google && local.length ? '<p class="warning">En attente sur cet appareil : ' + local.length + '. Rouvrez ce compte pour terminer l’envoi.</p>' : ''}
+      ${local.length ? '<p class="warning">En attente sur cet appareil : ' + local.length + '. Rouvrez ce compte pour terminer l’envoi.</p>' : ''}
       <div class="account-actions">
-        ${!google || google.expired ? `<button class="google-btn" id="connect">${icon('cloud')}${google ? 'Se reconnecter à Google' : 'Connecter Google Drive'}</button>`
+        ${google.expired ? `<button class="google-btn" id="connect">${icon('cloud')} Se reconnecter à Google</button>`
         : `<button class="secondary" id="refresh">${icon('refresh')}Synchroniser maintenant</button>
           <a target="_blank" rel="noopener noreferrer" class="link" href="https://docs.google.com/spreadsheets/d/${encodeURIComponent(google.bookId)}/edit">Ouvrir le classeur Google Sheets</a>
           <a target="_blank" rel="noopener noreferrer" class="link" href="https://drive.google.com/drive/folders/${encodeURIComponent(google.photoFolder)}">Ouvrir les photos dans Drive</a>`}
-        ${google ? '<button id="signOut" class="secondary">Se déconnecter</button>' : ''}
-        ${!google && !googleClientId && clientId ? '<button id="changeId" class="link">Modifier la configuration Google</button>' : ''}
+        <button id="signOut" class="secondary">Se déconnecter</button>
       </div>
+      <p class="fine">La déconnexion oublie ce compte sur cet appareil. Les saisies en attente restent associées à ce compte.</p>
     </div>`);
   if ($('connect')) $('connect').onclick = connectionDialog;
-  if ($('changeId')) $('changeId').onclick = setupDialog;
   if ($('refresh')) $('refresh').onclick = () => {
     $('modal').close();
     void sync(session, true);
   };
-  if ($('signOut')) $('signOut').onclick = disconnect;
+  $('signOut').onclick = () => disconnect();
 }
 $('account').onclick = accountDialog;
 
@@ -525,7 +635,7 @@ function setupDialog() {
           <input required id="client" value="${esc(clientId)}" placeholder="…apps.googleusercontent.com" autocomplete="off" spellcheck="false">
         </label>
       </div>
-      <p class="fine">Cet identifiant sera enregistré dans ce navigateur. Pour tous les appareils, renseignez le fichier config.js du site.${location.origin === 'https://zenandrollhaccp.github.io' ? '' : ' Pour GitHub Pages, autorisez aussi <code>https://zenandrollhaccp.github.io</code> sur ce même client.'}</p>
+      <p class="fine">Cet identifiant sera enregistré dans ce navigateur. Pour tous les appareils, renseignez le fichier config.js du site.${location.origin === 'https://zen-roll-haccp.github.io' ? '' : ' Pour GitHub Pages, autorisez aussi <code>https://zen-roll-haccp.github.io</code> sur ce même client.'}</p>
       <p id="settingError" class="error" role="alert"></p>
       <button type="submit" class="primary">Enregistrer la configuration</button>
     </form>`);
@@ -538,8 +648,14 @@ function setupDialog() {
     }
     try {
       localStorage.setItem(clientKey, id);
+      if (clientId !== id) {
+        forgetAccount();
+        retryResume = false;
+        profile = null;
+      }
       clientId = id;
-      connectionDialog();
+      $('modal').close();
+      welcome();
     } catch {
       $('settingError').textContent = 'Impossible de mémoriser cette configuration dans le navigateur.';
     }
@@ -547,7 +663,12 @@ function setupDialog() {
 }
 
 function connectionDialog() {
-  if (!clientId) return setupDialog();
+  if (!validClientId(clientId)) return setupDialog();
+  const attempt = generation;
+  const remember = $('remember')?.checked ?? !!profile?.remember;
+  const expected = session?.google.user || profile;
+  const email = expected?.emailAddress || expected?.email || '';
+  const expectedId = expected?.permissionId || expected?.userId;
   let active = true;
   let connection;
   showDialog('Connexion Google', `
@@ -556,7 +677,7 @@ function connectionDialog() {
       <p class="fine">Zen &amp; Roll HACCP utilise uniquement les fichiers du registre dans Google Drive. Chaque compte a son propre registre.</p>
       <p id="authDetails" class="error" role="alert"></p>
       <button id="authenticate" class="google-btn" disabled>Chargement de Google…</button>
-      ${!googleClientId ? '<button id="changeId" class="link">Modifier la configuration</button>' : ''}
+      ${!session && !googleClientId ? '<button id="changeId" class="link">Modifier la configuration</button>' : ''}
     </div>`, () => {
       active = false;
       if (connection !== session?.google) connection?.logout();
@@ -598,7 +719,7 @@ function connectionDialog() {
         action.onclick = () => openRegister(true);
         return;
       }
-      await enter(connection);
+      await enter(connection, false, remember, attempt);
     } catch (error) {
       failed(error);
     }
@@ -609,18 +730,20 @@ function connectionDialog() {
     message.textContent = '';
     action.textContent = 'Connexion en cours…';
     try {
-      connection = await authorize(clientId);
+      connection = await authorize(clientId, email);
       if (!active) return connection.logout();
       const user = await connection.identify();
       if (!active) return;
-      if (session?.google && session.google.user.permissionId !== user.permissionId) {
-        throw new Error('Sélectionnez le compte déjà ouvert ou déconnectez-vous pour changer de registre.');
+      if (expectedId && expectedId !== user.permissionId) {
+        throw new Error(session ? 'Reconnectez le compte ouvert ou déconnectez-vous pour en changer.'
+          : 'Ce compte est différent. Fermez la fenêtre puis choisissez « Utiliser un autre compte ».');
       }
       await openRegister(false);
     } catch (error) {
       failed(error);
     }
   }
+  if (globalThis.google?.accounts?.oauth2) return void start();
   loadIdentity().then(() => {
     if (!active) return;
     action.textContent = 'Continuer avec Google';
@@ -629,16 +752,19 @@ function connectionDialog() {
   }).catch(failed);
 }
 
-window.addEventListener('online', () => sync(session));
+window.addEventListener('online', () => {
+  if (session) void sync(session);
+  else if (retryResume && !$('modal').open) void boot();
+});
 window.addEventListener('offline', showStatus);
+window.addEventListener('storage', event => {
+  if (event.key === logoutKey || (event.key === clientKey && !googleClientId.trim())) {
+    if (event.key === clientKey) clientId = event.newValue || '';
+    disconnect(false);
+  }
+});
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden || !session) return;
-  if (session.google) void sync(session);
-  else void session.db.all().then(rows => {
-    if (!session || session.google) return;
-    session.local = rows;
-    render();
-  });
+  if (!document.hidden && session) void sync(session);
 });
 setInterval(() => {
   if (session && displayDate !== day()) {
@@ -648,14 +774,7 @@ setInterval(() => {
   showStatus();
 }, 30000);
 
-try {
-  if (!clientId) clientId = localStorage.getItem(clientKey) || '';
-  if (clientId) disconnect();
-  else await enter();
-} catch (error) {
-  console.error(error);
-  storageFailure();
-}
+await boot();
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').catch(() => {
     toast('L’ouverture hors connexion est indisponible dans ce navigateur.');

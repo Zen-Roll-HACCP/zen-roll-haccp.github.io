@@ -1,6 +1,8 @@
-import { day, time, parseDegrees, unitId } from './records.js';
+import { day, time, parseDegrees, unitId, actions, snapshot, applyRevision } from './records.js';
 
-// OAuth pour navigateur. Le jeton d’accès reste uniquement en mémoire.
+import { saveAccess, savedAccess, forgetAccess } from './session.js';
+
+// Autorisation limitée aux fichiers de cette application.
 const fileScope = 'https://www.googleapis.com/auth/drive.file';
 const drive = 'https://www.googleapis.com/drive/v3';
 const upload = 'https://www.googleapis.com/upload/drive/v3';
@@ -37,12 +39,13 @@ export function loadIdentity() {
   return identityScript;
 }
 
-export function authorize(clientId) {
+export function authorize(clientId, email = '') {
   return new Promise((resolve, reject) => {
     const cancelled = () => reject(new Error('Connexion annulée ou fenêtre Google bloquée.'));
     const client = globalThis.google.accounts.oauth2.initTokenClient({
       client_id: clientId,
       scope: fileScope,
+      ...(email ? {login_hint:email} : {}),
       include_granted_scopes: false,
       error_callback: cancelled,
       callback(response) {
@@ -51,10 +54,12 @@ export function authorize(clientId) {
           reject(new Error('L’accès aux fichiers du registre est nécessaire.'));
           return;
         }
-        resolve(new GoogleRegister(response.access_token, Number(response.expires_in)));
+        const duration = Number(response.expires_in);
+        if (!Number.isFinite(duration) || duration <= 30) return reject(new Error('Durée d’accès Google invalide. Réessayez.'));
+        resolve(new GoogleRegister(response.access_token, duration));
       }
     });
-    client.requestAccessToken({prompt: 'select_account'});
+    client.requestAccessToken({prompt: email ? '' : 'select_account'});
   });
 }
 
@@ -72,21 +77,33 @@ class GoogleError extends Error {
   }
 }
 
+const statusHeaders = ['Statut', 'ID de la dernière modification'];
+const state = row => [row.deleted ? 'Corbeille' : 'Actif', row.revisionId || ''];
+const values = row => [row.name, row.value ?? row.lot ?? '', row.note || '', row.fileId || row.equipmentId || ''];
 const tables = {
   photo: {
     title: 'Produits',
-    header: ['Identifiant', 'Horodatage UTC', 'Date (Paris)', 'Heure (Paris)', 'Produit', 'Lot', 'ID photo Drive', 'Lien privé'],
-    fields: row => [row.lot, row.fileId, 'https://drive.google.com/open?id=' + row.fileId]
+    header: ['Identifiant', 'Horodatage UTC', 'Date (Paris)', 'Heure (Paris)', 'Produit', 'Lot', 'ID photo Drive', 'Lien privé', ...statusHeaders],
+    fields: row => [row.lot, row.fileId, 'https://drive.google.com/open?id=' + row.fileId, ...state(row)]
   },
   temp: {
     title: 'Températures',
-    header: ['Identifiant', 'Horodatage UTC', 'Date (Paris)', 'Heure (Paris)', 'Réfrigérateur', 'Température (°C)', 'Observation', 'ID équipement'],
-    fields: row => [row.value, row.note, unitId(row)]
+    header: ['Identifiant', 'Horodatage UTC', 'Date (Paris)', 'Heure (Paris)', 'Réfrigérateur', 'Température (°C)', 'Observation', 'ID équipement', ...statusHeaders],
+    fields: row => [row.value, row.note, unitId(row), ...state(row)]
   },
   equipment: {
     title: 'Équipements',
     header: ['Identifiant', 'Horodatage UTC', 'Date (Paris)', 'Heure (Paris)', 'Nom', 'ID équipement', 'État'],
     fields: row => [row.equipmentId, row.active ? 'Actif' : 'Archivé']
+  },
+  revision: {
+    title: 'Modifications',
+    header: ['Identifiant', 'Horodatage UTC', 'Date (Paris)', 'Heure (Paris)', 'Action', 'Registre', 'ID fiche', 'Motif',
+      'Nom avant', 'Lot ou °C avant', 'Observation avant', 'ID photo ou équipement avant',
+      'Nom après', 'Lot ou °C après', 'Observation après', 'ID photo ou équipement après',
+      'Photo remplacée', 'Saisie initiale UTC'],
+    fields: row => [tables[row.targetKind].title, row.targetId, row.reason || '',
+      ...values(row.before), ...values(row.after), row.replacement ? 'Oui' : 'Non', row.originalAt]
   }
 };
 
@@ -102,6 +119,27 @@ function decode(kind, row) {
     throw new Error('Une ligne du registre est incomplète. Vérifiez le classeur Google Sheets.');
   }
   const base = {kind, id, at: new Date(at).toISOString(), name};
+  if (kind === 'revision') {
+    const action = Object.keys(actions).find(key => actions[key] === name);
+    const targetKind = ['photo','temp'].find(key => tables[key].title === value);
+    if (!action || !targetKind || !extra || !row[8] || !row[12]) {
+      throw new Error('Une ligne du journal des modifications est incomplète.');
+    }
+    const read = i => targetKind === 'photo'
+      ? {name: String(row[i]), lot: String(row[i+1] ?? ''), fileId: row[i+3]}
+      : {name: String(row[i]), value: parseDegrees(row[i+1]), note: String(row[i+2] || ''), equipmentId: row[i+3]};
+    const before = read(8), after = read(12);
+    if (targetKind === 'temp' && (before.value === null || after.value === null)) {
+      throw new Error('Une température du journal des modifications est illisible.');
+    }
+    return {...base, action, targetKind, targetId: extra, reason: String(row[7] || ''), before, after,
+      replacement: row[16] === 'Oui', originalAt: row[17], committed: true};
+  }
+  if (kind !== 'equipment') {
+    if (row[8] && !['Actif', 'Corbeille'].includes(row[8])) throw new Error('Statut de fiche inconnu dans Google Sheets.');
+    base.deleted = row[8] === 'Corbeille';
+    base.revisionId = row[9] || '';
+  }
   if (kind === 'photo') {
     if (!/^[\w-]+$/.test(extra)) throw new Error('Une fiche ne contient pas d’identifiant photo valide.');
     return {...base, lot: String(value || ''), fileId: extra};
@@ -140,13 +178,63 @@ function validateLocation(root, pictures, book) {
 export class GoogleRegister {
   #token;
   #deadline;
+  #restorable = false;
   #abort = new AbortController();
   constructor(token, duration) {
     this.#token = token;
     this.#deadline = Date.now() + (duration - 30) * 1000;
   }
-  get expired() { return !this.#token || Date.now() >= this.#deadline }
+  // Réutiliser la date limite initiale. Un rechargement ne renouvelle pas l’accès.
+  get expired() {
+    if (this.#token && Date.now() >= this.#deadline) this.#invalidate();
+    return !this.#token;
+  }
+  #invalidate() {
+    this.#token = '';
+    if (this.#restorable) forgetAccess();
+    this.#restorable = false;
+  }
+  async remember(clientId, rememberAccount) {
+    if (this.expired || !this.bookId || !this.folderId || !this.user?.permissionId) return false;
+    try {
+      this.#restorable = await saveAccess(clientId,{
+        token:this.#token, deadline:this.#deadline, userId:this.user.permissionId,
+        folder:this.folderId, book:this.bookId, photos:this.photoFolder
+      },this.user.emailAddress,rememberAccount);
+    } catch {
+      forgetAccess();
+      return false;
+    }
+    return this.#restorable;
+  }
+  static async resume(clientId) {
+    const saved = await savedAccess(clientId);
+    if (!saved) return null;
+    if (!saved.token || !saved.folder || !saved.book || !saved.photos) {
+      forgetAccess();
+      return null;
+    }
+    const google = new GoogleRegister(saved.token, 0);
+    google.#deadline = saved.deadline;
+    google.#restorable = true;
+    try {
+      const user = await google.identify();
+      const ready = user.permissionId === saved.userId && await withAccountLock(
+        'drive-' + user.permissionId, () => google.open(false,saved)
+      );
+      if (!ready) {
+        forgetAccess();
+        throw new Error('Ce compte ne correspond plus au registre mémorisé. Vérifiez le compte Google.');
+      }
+      return google;
+    } catch (error) {
+      google.logout();
+      if (error.status === 401) return null;
+      throw error;
+    }
+  }
   logout() {
+    this.#restorable = false;
     this.#token = '';
     this.#abort.abort();
   }
@@ -172,7 +260,7 @@ export class GoogleRegister {
         signal: controller.signal, cache: 'no-store', credentials: 'omit'
       });
       if (!response.ok) {
-        if (response.status === 401) this.#token = '';
+        if (response.status === 401) this.#invalidate();
         throw new GoogleError(response.status, await response.json().catch(() => null));
       }
       return options.image ? await response.blob() : await response.json();
@@ -219,10 +307,14 @@ export class GoogleRegister {
     return validateFile(file, role);
   }
 
-  async open(canCreate = false) {
+  async open(canCreate = false, expected = null) {
     // Une confirmation est requise à la création. Un registre déjà initialisé
     // n’est jamais complété par un classeur neuf si une pièce a disparu.
     let [root, pictures, book] = await Promise.all(['root', 'photos', 'book'].map(role => this.find(role)));
+    if (expected && (expected.folder !== root?.id || expected.photos !== pictures?.id || expected.book !== book?.id)) {
+      forgetAccess();
+      throw new Error('Le registre mémorisé est introuvable. Vérifiez le compte, le dossier et la corbeille Drive.');
+    }
     let knownRoot;
     try { if (this.bindingKey) knownRoot = localStorage.getItem(this.bindingKey); } catch { /* facultatif */ }
     if (knownRoot && knownRoot !== root?.id) {
@@ -244,13 +336,16 @@ export class GoogleRegister {
     this.photoFolder = pictures.id;
     this.bookId = book.id;
     this.bookUrl = sheets + '/' + encodeURIComponent(book.id);
-    const ready = root.appProperties.zenState === 'ready-v2';
-    await this.initializeBook(fresh, !ready && !fresh);
+    const version = root.appProperties.zenState;
+    const ready = version === 'ready-v3';
+    await this.initializeBook(fresh, version);
     if (!ready) {
+      // Valider les quatre onglets avant de marquer la mise à jour comme terminée.
+      await this.list();
       // La migration et la création sont rejouables après une coupure.
       const updated = await this.request(drive + '/files/' + encodeURIComponent(root.id) + '?fields=' + fileFields, {
         method: 'PATCH', json: {appProperties: {...root.appProperties,
-          zenState: 'ready-v2', zenBook: book.id, zenPhotos: pictures.id}}
+          zenState: 'ready-v3', zenBook: book.id, zenPhotos: pictures.id}}
       });
       validateLocation(validateFile(updated, 'root'), pictures, book);
     }
@@ -267,7 +362,7 @@ export class GoogleRegister {
     validateLocation(...files);
   }
 
-  async initializeBook(fresh, migrate) {
+  async initializeBook(fresh, version) {
     const {sheets: tabs} = await this.request(this.bookUrl + '?fields=sheets(properties(sheetId,title))');
     const ids = {}, requests = [];
     const taken = new Set(tabs.map(tab => tab.properties.sheetId ?? 0));
@@ -300,22 +395,28 @@ export class GoogleRegister {
       header('photo');
       addTab('temp');
       addTab('equipment');
-    } else if (migrate && ids.photo != null && ids.temp != null && ids.equipment == null) {
-      // Seul le schéma historique exact est autorisé. La colonne H doit
-      // être entièrement libre et les anciennes valeurs restent en place.
+      addTab('revision');
+    } else if (version !== 'ready-v3' && ids.photo != null && ids.temp != null && ids.revision == null) {
+      // Ne compléter que les anciens modèles connus. Aucun contenu existant
+      // ne doit être remplacé, y compris les formules qui affichent du vide.
+      const legacy = ids.equipment == null;
+      if (legacy && version === 'ready-v2') throw new Error('Restaurez l’onglet Équipements avant de continuer.');
       const params = new URLSearchParams({valueRenderOption: 'FORMULA'});
-      params.append('ranges', "'Produits'!A1:H1");
-      params.append('ranges', "'Températures'!A:H");
-      const {valueRanges: [p,t]} = await this.request(this.bookUrl + '/values:batchGet?' + params);
-      if (tables.photo.header.some((n,i) => n !== p.values?.[0]?.[i]) ||
-          tables.temp.header.slice(0,7).some((n,i) => n !== t.values?.[0]?.[i]) ||
-          t.values.some(row => row.length > 7)) {
-        throw new Error('Structure du registre inconnue. Vérifiez les onglets et la colonne H des températures.');
+      params.append('ranges', "'Produits'!A:J");
+      params.append('ranges', "'Températures'!A:J");
+      if (!legacy) params.append('ranges', "'Équipements'!A1:G1");
+      const {valueRanges: [p,t,e]} = await this.request(this.bookUrl + '/values:batchGet?' + params);
+      const valid = (table, sheet, length) => table.header.slice(0,length).every((n,i) => n === sheet?.values?.[0]?.[i])
+        && sheet.values.every(row => row.length <= length);
+      if (!valid(tables.photo,p,8) || !valid(tables.temp,t,legacy ? 7 : 8) || (!legacy && !valid(tables.equipment,e,7))) {
+        throw new Error('Structure du registre inconnue. Vérifiez les en-têtes et les colonnes réservées dans Sheets.');
       }
-      header('temp', 7);
-      addTab('equipment');
+      header('photo', 8);
+      header('temp', legacy ? 7 : 8);
+      if (legacy) addTab('equipment');
+      addTab('revision');
     } else if (Object.keys(tables).some(kind => ids[kind] == null)) {
-      throw new Error('Onglet manquant. Restaurez les onglets Produits, Températures et Équipements dans le classeur.');
+      throw new Error('Onglet manquant. Restaurez Produits, Températures, Équipements et Modifications dans le classeur.');
     }
     if (requests.length) await this.request(this.bookUrl + ':batchUpdate', {json: {requests}});
     this.ids = ids;
@@ -323,7 +424,9 @@ export class GoogleRegister {
 
   async list() {
     const params = new URLSearchParams({valueRenderOption: 'UNFORMATTED_VALUE'});
-    for (const {title} of Object.values(tables)) params.append('ranges', "'" + title + "'!A:H");
+    for (const {title,header} of Object.values(tables)) {
+      params.append('ranges', "'" + title + "'!A:" + String.fromCharCode(64 + header.length));
+    }
     const {valueRanges} = await this.request(this.bookUrl + '/values:batchGet?' + params);
     const rows = new Map();
     for (const [i, kind] of Object.keys(tables).entries()) {
@@ -331,11 +434,17 @@ export class GoogleRegister {
       if (tables[kind].header.some((name, j) => name !== header?.[j])) {
         throw new Error('Colonnes du registre modifiées. Rétablissez les en-têtes dans Google Sheets.');
       }
-      for (const record of records) {
+      for (const [index,record] of records.entries()) {
         if (!record.length) continue;
         const row = decode(kind, record);
+        row.sheetRow = index + 1;
         if (rows.has(row.id)) throw new Error('Identifiant en double. Vérifiez le classeur Google Sheets.');
         rows.set(row.id, row);
+      }
+    }
+    for (const row of rows.values()) {
+      if (row.revisionId && rows.get(row.revisionId)?.targetId !== row.id) {
+        throw new Error('L’historique d’une fiche est incomplet. Vérifiez l’onglet Modifications.');
       }
     }
     return rows;
@@ -365,7 +474,8 @@ export class GoogleRegister {
     }
     const metadata = {
       id: row.fileId, name: day(row.at) + '_' + time(row.at).replace(':', '-') + '_' + row.id + '.jpg',
-      mimeType: 'image/jpeg', parents: [this.photoFolder], appProperties: {zenRollEntry: row.id}
+      mimeType: 'image/jpeg', parents: [this.photoFolder],
+      appProperties: {zenRollEntry: row.targetId || row.id, zenRollUpload: row.id}
     };
     const boundary = 'zen' + row.id.replaceAll('-', '');
     const body = new Blob([
@@ -378,8 +488,9 @@ export class GoogleRegister {
       if (result.id !== row.fileId) throw new Error('Envoi de la photo non confirmé.');
     } catch (err) {
       if (err.status !== 409) throw err;
-      const file = await this.request(drive + '/files/' + row.fileId + '?fields=appProperties,trashed,parents');
-      if (file.trashed || file.appProperties?.zenRollEntry !== row.id || !file.parents?.includes(this.photoFolder)) {
+      const file = await this.request(drive + '/files/' + row.fileId + '?fields=' + fileFields);
+      if (file.trashed || file.shared || !file.ownedByMe || file.appProperties?.zenRollEntry !== (row.targetId || row.id)
+          || (row.targetId && file.appProperties?.zenRollUpload !== row.id) || !file.parents?.includes(this.photoFolder)) {
         throw new Error('Vérifiez la photo concernée dans Google Drive.');
       }
     }
@@ -395,9 +506,38 @@ export class GoogleRegister {
     return this.request(drive + '/files/' + id + '?alt=media', {image: true});
   }
 
+  // Une seule requête atomique conserve l’ancienne valeur dans le journal et
+  // met à jour la ligne courante. Ne jamais effacer de lignes ni de photos.
+  async writeChanges(commands) {
+    // Relire les positions par identifiant juste avant la mise à jour, notamment
+    // si l’original était en attente ou si les lignes ont changé d’ordre.
+    const rows = await this.list();
+    const requests = [], journal = [];
+    for (const change of commands) {
+      if (rows.has(change.id)) continue;
+      const before = rows.get(change.targetId);
+      const after = applyRevision(before, change);
+      delete after.localImage;
+      const log = {...change, before: snapshot(before), after: snapshot(after), originalAt: before.at, committed: true};
+      const table = tables[before.kind];
+      requests.push({updateCells: {
+        start: {sheetId: this.ids[before.kind], rowIndex: before.sheetRow, columnIndex: 4},
+        rows: [cells([after.name, ...table.fields(after)])], fields: 'userEnteredValue'
+      }});
+      journal.push(cells([log.id, log.at, day(log.at), time(log.at), actions[log.action], ...tables.revision.fields(log)]));
+      rows.set(log.id,log);
+      rows.set(after.id,after);
+    }
+    if (journal.length) {
+      requests.push({appendCells: {sheetId: this.ids.revision, rows: journal, fields: 'userEnteredValue'}});
+      await this.request(this.bookUrl + ':batchUpdate', {json: {requests}});
+    }
+    return [...rows.values()];
+  }
+
   async synchronize(db, onRead = () => {}) {
     await this.verifyAccess();
-    const remote = await this.list();
+    let remote = await this.list();
     const pending = await db.all();
     try {
       // Une relance retrouve les lignes validées même si la réponse de Sheets a été perdue.
@@ -411,6 +551,14 @@ export class GoogleRegister {
         await this.upload(row, db);
         await this.addRows([row]);
         remote.set(row.id, row);
+      }
+      const edits = unsent.filter(item => item.kind === 'revision')
+        .sort((a,b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+      if (edits.length) {
+        for (const edit of edits) {
+          if (edit.replacement) await this.upload(edit, db);
+        }
+        remote = new Map((await this.writeChanges(edits)).map(row => [row.id, row]));
       }
     } finally {
       // Un envoi en échec ne masque ni l’historique ni les autres fiches validées.

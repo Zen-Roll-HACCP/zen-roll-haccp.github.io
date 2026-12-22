@@ -8,7 +8,6 @@
   <meta name="apple-mobile-web-app-title" content="Zen &amp; Roll HACCP">
   <meta name="description" content="Zen &amp; Roll HACCP • Traçabilité des étiquettes produits et relevés des températures.">
   <meta name="robots" content="noindex,nofollow">
-  <link rel="canonical" href="https://zenandrollhaccp.github.io/">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <title>Zen &amp; Roll HACCP</title>
   <link rel="icon" type="image/svg+xml" href="./media/zen.svg">
@@ -18,8 +17,8 @@
   <link rel="stylesheet" href="./styles.css">
   <script type="module" src="./app.js"></script>
 </head>
-<body>
-  <header class="topbar">
+<body class="signed-out">
+  <header class="topbar" id="topbar" hidden>
     <div class="frame bar-content">
       <div class="brand"><img src="./media/zen-roll.webp" width="147" height="49" alt="Zen &amp; Roll"> HACCP</div>
       <nav aria-label="Registres" id="modules">
@@ -28,7 +27,7 @@
       </nav>
       <button id="account" class="account" aria-label="Compte et synchronisation" aria-haspopup="dialog">
         <span class="avatar" id="avatar"><i data-icon="user"></i></span>
-        <span id="accountName">Mode démo</span>
+        <span id="accountName">Mon compte</span>
         <i data-icon="down"></i>
       </button>
     </div>
@@ -40,6 +39,10 @@
       <div class="heading">
         <h1 id="pageTitle">Traçabilité photo</h1>
         <button id="add" class="primary" aria-haspopup="dialog"></button>
+      </div>
+      <div id="trashTools" class="trash-tools" hidden>
+        <p id="trashInfo" class="fine" hidden>Ouvrez une fiche pour la restaurer.</p>
+        <button type="button" class="link" id="toggleTrash"></button>
       </div>
       <div class="equipment-head" id="equipmentHead" hidden>
         <h2>Mes équipements</h2>
@@ -89,7 +92,7 @@
       <div id="entries"></div>
       <button id="more" class="secondary" hidden>Afficher la suite</button>
     </div>
-    <div id="loading" role="status">Ouverture du registre…</div>
+    <div id="loading" role="status"><img src="./media/zen-roll.webp" alt="Zen &amp; Roll" width="188" height="63">Ouverture du registre…</div>
     <noscript>Activez JavaScript pour ouvrir vos registres.</noscript>
   </main>
   <dialog id="modal" aria-labelledby="modalTitle"></dialog>

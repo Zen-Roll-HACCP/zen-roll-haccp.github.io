@@ -1,5 +1,5 @@
 import { icon } from './icons.js';
-import { day, time, dateText, normalize, entry, parseDegrees, preparePicture } from './records.js';
+import { day, time, dateText, normalize, entry, parseDegrees, preparePicture, revision, celsius, actions, unitId } from './records.js';
 
 export const $ = id => document.getElementById(id);
 export const escapeText = text => String(text ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
@@ -19,6 +19,7 @@ export function showDialog(title, body, release) {
     ${body}`;
   $('closeDialog').onclick = () => modal.close();
   if (!modal.open) modal.showModal();
+  else $('closeDialog').focus({preventScroll:true});
   modal.scrollTop = 0;
 }
 
@@ -57,7 +58,7 @@ async function commit(save, entries, picture) {
     await save(entries, picture);
     modal.close();
   } catch (error) {
-    $('formError').textContent = error.name === 'QuotaExceededError'
+    $('formError').textContent = error.name === 'ChangedEntryError' ? error.message : error.name === 'QuotaExceededError'
       ? 'Espace insuffisant sur cet appareil. Libérez de l’espace et réessayez.'
       : 'Échec de l’enregistrement local. Vérifiez le stockage du navigateur et réessayez.';
     submit.disabled = false;
@@ -65,11 +66,12 @@ async function commit(save, entries, picture) {
   }
 }
 
-export function addPhoto(save) {
+export function addPhoto(save, row = null, loadPhoto) {
   let picture;
   let previewUrl;
   let active = true;
-  showDialog('Ajouter une photo', `
+  const submitText = row ? 'Enregistrer les modifications' : 'Enregistrer la photo';
+  showDialog(row ? 'Modifier le produit' : 'Ajouter une photo', `
     <form class="dialog-body" id="newPhoto">
       <div id="pick" class="photo-input">
         <button type="button" id="camera"><span class="round">${icon('camera', 26)}</span>Prendre une photo</button>
@@ -89,17 +91,53 @@ export function addPhoto(save) {
           <input id="productLot" placeholder="Ex. SA258" maxlength="80" autocomplete="off" autocapitalize="characters">
         </label>
       </div>
+      ${row ? reasonField() : ''}
       <p class="error" id="formError" role="alert"></p>
-      <button type="submit" class="primary wide" id="submitEntry" disabled>Enregistrer la photo</button>
+      <button type="submit" class="primary wide" id="submitEntry" disabled>${submitText}</button>
     </form>`, () => {
       active = false;
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      if (previewUrl?.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
+      if (originalUrl?.startsWith('blob:')) URL.revokeObjectURL(originalUrl);
     });
   const image = $('previewImg');
   const submit = $('submitEntry');
   const pick = $('pick');
   const preview = $('preview');
   const error = $('formError');
+  let originalUrl, replacing = false, preparing = false;
+  const remove = $('removePhoto');
+  const keep = document.createElement('button');
+  keep.type = 'button';
+  keep.className = 'link keep-picture';
+  keep.textContent = 'Garder la photo d’origine';
+  keep.hidden = true;
+  if (row) {
+    $('productName').value = row.name;
+    $('productLot').value = row.lot;
+    pick.after(keep);
+    remove.classList.add('replace-picture');
+    remove.setAttribute('aria-label','Remplacer la photo');
+    remove.innerHTML = icon('camera',18) + ' Remplacer';
+    keep.onclick = () => {
+      if (preparing) return;
+      replacing = false;
+      if (previewUrl?.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
+      previewUrl = picture = undefined;
+      pick.hidden = keep.hidden = true;
+      preview.hidden = false;
+      image.alt = 'Photo d’origine';
+      if (originalUrl) image.src = originalUrl;
+      else image.removeAttribute('src');
+      submit.disabled = false;
+      error.textContent = '';
+    };
+    keep.onclick();
+    loadPhoto(row).then(source => {
+      if (!active) return;
+      originalUrl = typeof source === 'string' ? source : URL.createObjectURL(source);
+      if (!replacing) image.src = originalUrl;
+    }).catch(() => { if (active && !replacing) image.alt = 'Aperçu indisponible'; });
+  }
 
   async function selected(event) {
     const file = event.target.files?.[0];
@@ -107,19 +145,23 @@ export function addPhoto(save) {
     event.target.value = '';
     error.textContent = '';
     pick.querySelectorAll('button').forEach(button => button.disabled = true);
+    preparing = keep.disabled = submit.disabled = true;
     submit.textContent = 'Préparation de la photo…';
     try {
       picture = await preparePicture(file);
       if (!active) return;
       previewUrl = URL.createObjectURL(picture);
       image.src = previewUrl;
+      image.alt = 'Nouvelle photo';
       pick.hidden = true;
       preview.hidden = false;
       submit.disabled = false;
     } catch (err) {
       error.textContent = err.message;
     } finally {
-      submit.textContent = 'Enregistrer la photo';
+      preparing = keep.disabled = false;
+      submit.disabled = !picture && !row;
+      submit.textContent = submitText;
       pick.querySelectorAll('button').forEach(button => button.disabled = false);
     }
   }
@@ -130,18 +172,25 @@ export function addPhoto(save) {
     input.onchange = selected;
   }
   $('removePhoto').onclick = () => {
-    URL.revokeObjectURL(previewUrl);
+    if (row) {
+      keep.hidden = false;
+      replacing = true;
+    }
+    if (previewUrl?.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
+    previewUrl = undefined;
     image.removeAttribute('src');
     preview.hidden = true;
     pick.hidden = false;
-    submit.disabled = true;
+    submit.disabled = !row;
     picture = undefined;
   };
   $('newPhoto').onsubmit = event => {
     event.preventDefault();
-    if (!picture) return;
+    if (preparing || (!picture && !row)) return;
     const name = $('productName').value.trim() || 'Étiquette produit';
-    commit(save, [entry('photo', name, {lot: $('productLot').value.trim()})], picture);
+    const lot = $('productLot').value.trim();
+    if (row) return submitRevision(save, row, 'edit', {name,lot}, picture);
+    commit(save, [entry('photo', name, {lot})], picture);
   };
 }
 
@@ -172,21 +221,133 @@ function zoom(url) {
   viewer.showModal();
 }
 
-export async function showPhoto(row, loadPhoto) {
+function reasonField(action = 'correction') {
+  return `<label class="optional-note">Motif de la ${action} <span>(facultatif)</span>
+    <input id="reason" maxlength="160" placeholder="Ex. Erreur de saisie" autocomplete="off">
+  </label>`;
+}
+
+function submitRevision(save, row, action, fields = {}, picture) {
+  const change = revision(row, action, fields, $('reason')?.value || '', Boolean(picture));
+  if (!change) {
+    $('formError').textContent = 'Aucune modification à enregistrer.';
+    return;
+  }
+  change.previousId = row.revisionId || '';
+  commit(save, [change], picture);
+}
+
+function describe(data) {
+  return [data.name, data.value != null ? celsius(data.value) : data.lot ? 'Lot ' + data.lot : 'Sans lot', data.note]
+    .filter(Boolean).join(' · ');
+}
+
+function logDetails(row) {
+  if (!row.history?.length) return '';
+  const items = row.history.map(change => {
+    const old = change.action === 'edit' ? 'Avant la correction · ' + describe(change.before) : '';
+    return `<li><strong>${actions[change.action]}</strong>
+      <time>${dateText(day(change.at))} · ${time(change.at)}</time>
+      ${old ? '<span>' + escapeText(old) + '</span>' : ''}
+      ${change.replacement ? '<span>Photo remplacée</span>' : ''}
+      ${change.reason ? '<span>' + escapeText(change.reason) + '</span>' : ''}
+    </li>`;
+  }).join('');
+  return `<details class="changes"><summary>Historique des modifications (${row.history.length})</summary>
+    <ol>${items}</ol></details>`;
+}
+
+function editReading(row, units, save) {
+  const current = unitId(row);
+  const choices = units.filter(u => u.active || u.equipmentId === current);
+  const options = choices.map(unit => `<option value="${escapeText(unit.equipmentId)}"
+    ${unit.equipmentId === current ? 'selected' : ''}>${escapeText(unit.name)}${unit.active ? '' : ' (archivé)'}</option>`).join('');
+  showDialog('Modifier le relevé', `
+    <form class="dialog-body" id="editReading">
+      ${clockLine(row.at)}
+      <div class="fields">
+        <label>Équipement
+          <span class="unit-select"><select id="deviceChoice" required>${options}</select>${icon('down',18)}</span>
+        </label>
+        <label>Température (°C)
+          <input required id="correctedValue" type="text" inputmode="decimal" maxlength="5" autocomplete="off"
+            value="${escapeText(row.value.toFixed(1).replace('.',','))}">
+        </label>
+        <label>Observation <span>(facultatif)</span>
+          <input id="correctedNote" maxlength="240" autocomplete="off" value="${escapeText(row.note)}">
+        </label>
+        ${reasonField()}
+      </div>
+      <p class="error" id="formError" role="alert"></p>
+      <button type="submit" class="primary" id="submitEntry">Enregistrer les modifications</button>
+    </form>`);
+  $('editReading').onsubmit = event => {
+    event.preventDefault();
+    const equipmentId = $('deviceChoice').value;
+    const device = choices.find(u => u.equipmentId === equipmentId);
+    if (!device) return;
+    const value = parseDegrees($('correctedValue').value);
+    if (value === null) {
+      $('formError').textContent = 'Saisissez une température avec une décimale au maximum, par exemple 2,5.';
+      $('correctedValue').focus();
+      return;
+    }
+    submitRevision(save, row, 'edit', {
+      value, note: $('correctedNote').value.trim(), equipmentId,
+      name: equipmentId === current ? row.name : device.name
+    });
+  };
+}
+
+function confirmRemoval(row, save, back) {
+  const picture = row.kind === 'photo';
+  showDialog(picture ? 'Supprimer cette fiche ?' : 'Supprimer ce relevé ?', `
+    <form class="dialog-body" id="deleteForm">
+      <div class="account-info"><strong>${escapeText(describe(row))}</strong>${clockLine(row.at)}</div>
+      <p class="fine">Vous pourrez restaurer ${picture ? 'cette fiche' : 'ce relevé'} depuis la corbeille.
+        ${picture ? 'La photo est conservée.' : 'Ce relevé ne sera plus pris en compte dans le suivi.'}</p>
+      ${reasonField('suppression')}
+      <p class="error" id="formError" role="alert"></p>
+      <div class="entry-actions">
+        <button type="button" class="secondary" id="cancelDelete">Annuler</button>
+        <button type="submit" id="submitEntry" class="primary destructive">${icon('trash',18)} Supprimer</button>
+      </div>
+    </form>`);
+  $('cancelDelete').onclick = back;
+  $('deleteForm').onsubmit = e => { e.preventDefault(); submitRevision(save, row, 'delete'); };
+  $('cancelDelete').focus({preventScroll:true});
+}
+
+export async function showEntry(row, loadPhoto, save, units) {
   let open = true;
   let url;
+  const picture = row.kind === 'photo';
+  const content = picture ? `<button class="detail-photo" id="detailPhoto" aria-label="Agrandir la photo" disabled>Chargement…</button>
+      <div class="detail-meta"><p>Lot <strong>${escapeText(row.lot || 'Non renseigné')}</strong></p></div>`
+    : `<div class="reading-detail">${icon('thermo',28)}<strong>${celsius(row.value)}</strong></div>
+      ${row.note ? '<p class="detail-note">' + escapeText(row.note) + '</p>' : ''}`;
   showDialog(row.name, `
     <div class="dialog-body">
-      <button class="detail-photo" id="detailPhoto" aria-label="Agrandir la photo" disabled>Chargement…</button>
-      <div class="detail-meta">
-        <p>Lot <strong>${escapeText(row.lot || 'Non renseigné')}</strong></p>
-        ${row.pending ? '<span class="pending">' + icon('pending', 17) + ' À synchroniser</span>' : ''}
-      </div>
+      ${content}
       ${clockLine(row.at)}
+      ${row.pending ? '<span class="pending">' + icon('pending', 17) + ' À synchroniser</span>' : ''}
+      ${logDetails(row)}
+      ${row.deleted ? `<p class="error" id="formError" role="alert"></p>
+        <button type="button" class="primary" id="submitEntry">${icon('restore')} Restaurer</button>` :
+        `<div class="entry-actions">
+          <button type="button" class="secondary danger" id="deleteEntry">${icon('trash',18)} Supprimer</button>
+          <button type="button" class="primary" id="editEntry">${icon('edit',18)} Modifier</button>
+        </div>`}
     </div>`, () => {
       open = false;
       if (url?.startsWith('blob:')) URL.revokeObjectURL(url);
     });
+  if (row.deleted) $('submitEntry').onclick = () => submitRevision(save,row,'restore');
+  else {
+    $('editEntry').onclick = () => picture ? addPhoto(save,row,loadPhoto) : editReading(row,units,save);
+    $('deleteEntry').onclick = () => confirmRemoval(row, save, () => showEntry(row,loadPhoto,save,units));
+  }
+  if (!picture) return;
   const target = $('detailPhoto');
   try {
     const photo = await loadPhoto(row);
