@@ -1,0 +1,15 @@
+{
+  "name": "Zen & Roll HACCP",
+  "short_name": "Zen & Roll HACCP",
+  "description": "Photos des étiquettes et relevés de température du restaurant",
+  "lang": "fr-FR",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#fcfbf9",
+  "background_color": "#fcfbf9",
+  "icons": [
+    {"src": "./media/zen-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "./media/zen-512.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}

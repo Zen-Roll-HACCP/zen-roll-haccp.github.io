@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fcfbf9">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Zen &amp; Roll HACCP">
+  <meta name="description" content="Zen &amp; Roll HACCP • Traçabilité des étiquettes produits et relevés des températures.">
+  <meta name="robots" content="noindex,nofollow">
+  <link rel="canonical" href="https://zenandrollhaccp.github.io/">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Zen &amp; Roll HACCP</title>
+  <link rel="icon" type="image/svg+xml" href="./media/zen.svg">
+  <link rel="apple-touch-icon" href="./media/zen-192.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="preload" href="./media/DMSans_700Bold.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="frame bar-content">
+      <div class="brand"><img src="./media/zen-roll.webp" width="147" height="49" alt="Zen &amp; Roll"> HACCP</div>
+      <nav aria-label="Registres" id="modules">
+        <button type="button" class="tab" data-section="photos" aria-current="page"><i data-icon="photos"></i>Produits</button>
+        <button type="button" class="tab" data-section="temperatures"><i data-icon="thermo"></i>Températures</button>
+      </nav>
+      <button id="account" class="account" aria-label="Compte et synchronisation" aria-haspopup="dialog">
+        <span class="avatar" id="avatar"><i data-icon="user"></i></span>
+        <span id="accountName">Mode démo</span>
+        <i data-icon="down"></i>
+      </button>
+    </div>
+  </header>
+  <main class="frame" id="main">
+    <div id="status" hidden></div>
+    <div id="loggedOut" class="welcome" hidden></div>
+    <div id="register" hidden>
+      <div class="heading">
+        <h1 id="pageTitle">Traçabilité photo</h1>
+        <button id="add" class="primary" aria-haspopup="dialog"></button>
+      </div>
+      <div class="equipment-head" id="equipmentHead" hidden>
+        <h2>Mes équipements</h2>
+        <button type="button" class="link" id="manage" aria-haspopup="dialog" aria-label="Gérer les équipements">
+          <i data-icon="adjust"></i>Gérer<span class="short-hide"> les équipements</span>
+        </button>
+      </div>
+      <div id="noEquipment" class="empty first-unit" hidden>
+        <div class="unit-mark"><i data-icon="fridge"></i><i data-icon="thermo"></i></div>
+        <h2 id="emptyTitle">Aucun équipement</h2>
+        <p id="emptyHint">Créez la liste de vos appareils pour commencer les relevés de température.</p>
+        <button type="button" class="primary" id="firstUnit" aria-haspopup="dialog"><i data-icon="plus"></i><span id="firstLabel">Ajouter un équipement</span></button>
+      </div>
+      <div id="latest" hidden></div>
+      <h2 id="historyTitle" hidden>Historique des relevés</h2>
+      <div class="toolbar" id="toolbar">
+        <label id="searchBox" class="search">
+          <i data-icon="search"></i>
+          <input type="search" id="query" placeholder="Rechercher un produit ou un lot" aria-label="Rechercher un produit ou un lot" autocomplete="off" maxlength="120">
+        </label>
+        <label id="fridgeBox" hidden class="filter fridge-select">
+          <i data-icon="fridge"></i>
+          <select id="fridgeFilter" aria-label="Filtrer par équipement"></select>
+          <i data-icon="down"></i>
+        </label>
+        <div class="date-wrap">
+          <button type="button" class="filter date-button" id="dateFilter" aria-expanded="false" aria-controls="datePane" aria-label="Toutes les dates">
+            <i data-icon="calendar"></i><span id="dateLabel">Toutes les dates</span><span id="dateShort">Dates</span><i data-icon="down"></i>
+          </button>
+          <form id="datePane" class="date-pane" hidden>
+            <div class="date-presets">
+              <button type="button" data-days="all">Toutes les dates</button>
+              <button type="button" data-days="today">Aujourd’hui</button>
+              <button type="button" data-days="yesterday">Hier</button>
+              <button type="button" data-days="week">7 derniers jours</button>
+            </div>
+            <label>Du<input id="dateFrom" type="date" required></label>
+            <label>Au<input id="dateTo" type="date" required></label>
+            <button type="submit" class="secondary wide">Appliquer</button>
+          </form>
+        </div>
+        <div id="views" role="group" aria-label="Affichage">
+          <button type="button" aria-label="Vue en grille" aria-pressed="true" data-view="grid" title="Grille"><i data-icon="grid"></i></button>
+          <button type="button" aria-label="Vue en liste" aria-pressed="false" data-view="list" title="Liste"><i data-icon="list"></i></button>
+        </div>
+      </div>
+      <div id="entries"></div>
+      <button id="more" class="secondary" hidden>Afficher la suite</button>
+    </div>
+    <div id="loading" role="status">Ouverture du registre…</div>
+    <noscript>Activez JavaScript pour ouvrir vos registres.</noscript>
+  </main>
+  <dialog id="modal" aria-labelledby="modalTitle"></dialog>
+  <dialog id="viewer" aria-label="Photo du produit en grand"></dialog>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
